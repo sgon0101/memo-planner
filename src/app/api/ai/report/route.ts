@@ -4,6 +4,7 @@ import { anthropic, MODEL } from '@/lib/ai/claude'
 import { retroReportPrompt } from '@/lib/ai/prompts'
 import { extractMemoTexts, extractTopTags } from '@/lib/ai/analyzer'
 import { checkRateLimit, rateLimitResponse } from '@/lib/security/rateLimit'
+import { messageText, parseJsonObject, describeAnthropicError } from '@/lib/source-note/claudeCall'
 import { format, subDays, subMonths, subQuarters, subYears } from 'date-fns'
 
 const PERIOD_LABELS: Record<string, string> = {
@@ -77,20 +78,33 @@ export async function GET(req: NextRequest) {
   const rate = await checkRateLimit(supabase, 'ai-report')
   if (!rate.ok) return rateLimitResponse(rate.message)
 
-  const message = await anthropic.messages.create({
-    model: MODEL,
-    max_tokens: 1500,
-    messages: [{ role: 'user', content: prompt }],
-  })
+  let message
+  try {
+    message = await anthropic.messages.create({
+      model: MODEL,
+      max_tokens: 3000,
+      messages: [{ role: 'user', content: prompt }],
+    })
+  } catch (e) {
+    // API 오류가 throw되면 HTML 500이 내려가 클라이언트가 '네트워크 오류'로 오인 — JSON으로 사유 전달
+    const { message: msg, status } = describeAnthropicError(e as { status?: number; message: string })
+    console.error('[ai/report] Anthropic error:', (e as Error).message)
+    return Response.json({ error: msg }, { status })
+  }
 
-  const text = message.content[0].type === 'text' ? message.content[0].text : ''
+  const text = messageText(message)
   let reportJson: Record<string, unknown>
   try {
-    reportJson = JSON.parse(text.replace(/```json|```/g, '').trim())
+    // 코드펜스·앞뒤 설명 문장이 섞여도 첫 { ~ 마지막 } 만 파싱
+    reportJson = parseJsonObject(text)
+    if (!reportJson.headline) throw new Error('headline 없음')
   } catch {
     // 파싱 실패를 캐시에 저장하면 사용자가 24시간 동안 빈 리포트를 보게 됨 — 저장 금지
-    console.error('[ai/report] JSON parse failed:', text.slice(0, 300))
-    return Response.json({ error: '리포트 생성에 실패했어요. 다시 시도해주세요.' }, { status: 500 })
+    console.error('[ai/report] JSON parse failed:', message.stop_reason, text.slice(0, 300))
+    const msg = message.stop_reason === 'max_tokens'
+      ? '리포트가 너무 길어 잘렸어요. 다시 시도해주세요.'
+      : '리포트 생성에 실패했어요. 다시 시도해주세요.'
+    return Response.json({ error: msg }, { status: 500 })
   }
 
   // 캐시 저장
