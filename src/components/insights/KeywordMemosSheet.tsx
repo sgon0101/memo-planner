@@ -130,15 +130,15 @@ function SheetBody({ interest, onClose, showClose }: Props & { showClose: boolea
   // 분석 이후 삭제·잠금된 메모는 빠지므로 불러온 수가 분석 때 수보다 적을 수 있다
   const visibleCount = sourceList?.length ?? interest.count
 
+  // 다른 화면으로 이동할 때는 onClose를 부르지 않는다 — 부르면 주소의 ?kw=가 지워져
+  // 뒤로가기로 돌아왔을 때 시트가 다시 열리지 않는다. 시트는 화면 이동으로 함께 사라진다.
   function openInList() {
     const q = interest.isWiki ? `[[${interest.keyword}]]` : interest.keyword
     prepareMemoSearch(q)
-    onClose()
     router.push(memoSearchHref(q))
   }
 
   function openInGraph() {
-    onClose()
     router.push(`/graph?highlight=${encodeURIComponent(`wiki:${interest.keyword}`)}`)
   }
 
@@ -209,7 +209,6 @@ function SheetBody({ interest, onClose, showClose }: Props & { showClose: boolea
           <Link
             key={m.id}
             href={`/memo/${m.id}`}
-            onClick={onClose}
             className="block rounded-xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-950 px-3.5 py-3 hover:border-violet-300 dark:hover:border-violet-700 transition-colors"
           >
             <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 line-clamp-1">

@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, useEffect, Suspense } from 'react'
+import { useState, useEffect, useSyncExternalStore, Suspense } from 'react'
 import dynamic from 'next/dynamic'
 import { MessageCircle, TrendingUp, PieChart, BookOpen, UserCircle, Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { readUrlParam, replaceUrlParams } from '@/lib/ui/urlParams'
 import { InsightsSkeleton } from '@/components/ui/Skeleton'
 // AI 대화(기본 탭)는 미리 읽어 두면 처음에도 스켈레톤 없이 바로 그린다 — components/tabs/lazyTabs.tsx
 import { AIChatTab } from '@/components/tabs/lazyTabs'
@@ -36,8 +37,34 @@ const TAB_BUCKET: Record<TabId, { bucket: string; label: string }> = {
   retro:   { bucket: 'ai-report',          label: '생성' },
 }
 
+/**
+ * 탭은 주소의 ?tab=에 남긴다 — 관심사 분석에서 메모로 들어갔다가 뒤로가기를 누르면
+ * 기본 탭(AI 대화)이 아니라 보던 탭으로 돌아오도록 (2026-12-06 사용자 신고).
+ * AI 대화(기본)는 파라미터 없음.
+ */
+const TAB_PARAM: Record<TabId, string> = {
+  chat: '', profile: 'profile', gap: 'gap', bubble: 'interest', retro: 'retro',
+}
+
+function tabFromUrl(): TabId | null {
+  const p = readUrlParam('tab')
+  if (!p) return null
+  return (Object.keys(TAB_PARAM) as TabId[]).find((k) => TAB_PARAM[k] === p) ?? null
+}
+
+const noopSubscribe = () => () => {}
+
 export default function InsightsPage() {
-  const [tab, setTab] = useState<TabId>('chat')
+  // 앱 안 이동(뒤로가기 포함)에선 첫 렌더부터 주소의 탭으로 — 서버 렌더·hydration 땐 null(기본 탭)
+  const urlTab = useSyncExternalStore(noopSubscribe, tabFromUrl, () => null)
+  const [picked, setPicked] = useState<TabId | null>(null)
+  const tab: TabId = picked ?? urlTab ?? 'chat'
+
+  function setTab(id: TabId) {
+    setPicked(id)
+    // 다른 탭으로 가면 관심사 시트 키워드(kw)도 지운다
+    replaceUrlParams({ tab: TAB_PARAM[id] || null, kw: null })
+  }
   const [usage, setUsage] = useState<UsageInfo | null>(null)
 
   // 오늘 AI 사용량 — 한도를 초과하고 나서야 존재를 알게 되지 않도록 미리 표시
