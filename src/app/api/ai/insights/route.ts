@@ -4,7 +4,11 @@ import { createClient } from '@/lib/supabase/server'
 import { anthropic, HAIKU_MODEL } from '@/lib/ai/claude'
 import { gapAnalysisPrompt, interestAnalysisPrompt } from '@/lib/ai/prompts'
 import { extractMemoTexts } from '@/lib/ai/analyzer'
-import { selectMemosForAnalysis } from '@/lib/ai/select'
+import { selectMemosForAnalysis, type MemoSelection } from '@/lib/ai/select'
+import { INTEREST_CATEGORIES } from '@/lib/ai/interestCategories'
+import { groundInterests, type PromptSource, type WikiEntry } from '@/lib/ai/interestGrounding'
+import { buildCanonicalMap, wikiKey } from '@/lib/wiki/normalize'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { checkRateLimit, rateLimitResponse } from '@/lib/security/rateLimit'
 
 export async function GET(req: NextRequest) {
@@ -67,8 +71,14 @@ export async function GET(req: NextRequest) {
   if (!rate.ok) return rateLimitResponse(rate.message)
 
   const scopeOpts = { representativeTexts, totalMemos: selection.totalMemos }
-  const prompt = type === 'interest'
-    ? interestAnalysisPrompt(memoTexts, scopeOpts)
+
+  // 관심사: 메모 번호 ↔ id 대응 + 위키 어휘 (근거 메모 고정용)
+  const interestCtx = type === 'interest'
+    ? await buildInterestContext(supabase, user.id, selection, memoTexts, representativeTexts)
+    : null
+
+  const prompt = interestCtx
+    ? interestAnalysisPrompt(interestCtx.recent, interestCtx.representative, interestCtx.vocabulary, INTEREST_CATEGORIES, { totalMemos: selection.totalMemos })
     : gapAnalysisPrompt(memoTexts, planTitles, scopeOpts)
 
   try {
@@ -80,7 +90,16 @@ export async function GET(req: NextRequest) {
     })
 
     const raw = message.content[0].type === 'text' ? message.content[0].text : ''
-    const result = extractJSON(raw)
+    let result = extractJSON(raw)
+
+    // 관심사 v2: 근거 메모 id·고정 카테고리·실제 메모 수로 변환 (근거 없는 키워드는 버림)
+    if (interestCtx) {
+      const grounded = groundInterests(result.interests, interestCtx.sources, interestCtx.wikiIndex, interestCtx.recentIds)
+      if (grounded.interests.length === 0) {
+        return Response.json({ error: '분석 결과에서 근거 메모를 찾지 못했어요. 다시 시도해주세요.' }, { status: 502 })
+      }
+      result = { v: 2, ...grounded }
+    }
 
     // 분석 범위 메타 — UI 범위 문구용 (캐시에도 함께 저장)
     result.scope = {
@@ -146,4 +165,66 @@ function extractJSON(text: string): Record<string, unknown> {
   }
 
   throw new Error('응답에서 JSON을 찾을 수 없습니다.')
+}
+
+/** 위키 어휘 상한 — 프롬프트에 넣는 대표 표기 수 (메모 수 많은 순) */
+const VOCAB_LIMIT = 80
+
+/**
+ * 관심사 분석 컨텍스트: 프롬프트용 번호 메모, 번호 → 메모 id, 위키 인덱스·어휘.
+ * 위키 조회가 실패해도 분석은 진행한다 (어휘·위키 확장만 빠짐).
+ */
+async function buildInterestContext(
+  supabase: SupabaseClient,
+  userId: string,
+  selection: MemoSelection,
+  recentTexts: string[],
+  representativeTexts: string[],
+) {
+  const sources = new Map<number, PromptSource>()
+  const recent = selection.recent.map((m, i) => {
+    sources.set(i + 1, { ids: [m.id], kind: 'recent' })
+    return { no: i + 1, text: recentTexts[i] ?? m.title }
+  })
+  const offset = recent.length
+  const representative = selection.representative.map((m, i) => {
+    const no = offset + i + 1
+    sources.set(no, { ids: m.clusterMemberIds?.length ? m.clusterMemberIds : [m.id], kind: 'rep', clusterSize: m.clusterSize })
+    return { no, text: representativeTexts[i] ?? m.title }
+  })
+  const recentIds = new Set(selection.recent.map((m) => m.id))
+
+  const wikiIndex = new Map<string, WikiEntry>()
+  let vocabulary: string[] = []
+  const { data: rows, error } = await supabase
+    .from('memos')
+    .select('id, wiki_links')
+    .eq('user_id', userId)
+    .eq('is_deleted', false)
+    .eq('is_locked', false)
+    .not('wiki_links', 'is', null)
+    .limit(5000)
+  if (error) {
+    console.warn('[ai/insights] wiki vocabulary skip:', error.message)
+  } else {
+    const entries: { label: string; count: number }[] = []
+    for (const r of rows ?? []) for (const w of (r.wiki_links as string[] | null) ?? []) entries.push({ label: w, count: 1 })
+    const canonical = buildCanonicalMap(entries, wikiKey)
+    for (const r of rows ?? []) {
+      for (const w of (r.wiki_links as string[] | null) ?? []) {
+        const key = wikiKey(w.trim())
+        const label = canonical.get(key)
+        if (!key || !label) continue
+        let entry = wikiIndex.get(key)
+        if (!entry) { entry = { label, memoIds: [] }; wikiIndex.set(key, entry) }
+        if (!entry.memoIds.includes(r.id as string)) entry.memoIds.push(r.id as string)
+      }
+    }
+    vocabulary = [...wikiIndex.values()]
+      .sort((a, b) => b.memoIds.length - a.memoIds.length)
+      .slice(0, VOCAB_LIMIT)
+      .map((e) => e.label)
+  }
+
+  return { recent, representative, sources, recentIds, wikiIndex, vocabulary }
 }

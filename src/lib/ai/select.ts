@@ -35,6 +35,8 @@ export interface SelectedMemo {
   tags: string[] | null
   /** 이 메모가 대표하는 유사 메모 수 (클러스터 크기). 최근 메모는 undefined */
   clusterSize?: number
+  /** 같은 클러스터에 속한 메모 id 전체 (대표 자신 포함) — 관심사 근거 메모 확장용 */
+  clusterMemberIds?: string[]
 }
 
 export interface MemoSelection {
@@ -78,7 +80,7 @@ interface PoolItem { id: string; vec: Float64Array }
  * 결정적 k-means (cosine) — 초기 중심은 시간 정렬 풀에서 균등 간격 추출.
  * 반환: 클러스터별 { 대표 인덱스(중심 최근접), 크기 }, 크기 내림차순.
  */
-function kmeansRepresentatives(pool: PoolItem[], k: number): { index: number; size: number }[] {
+function kmeansRepresentatives(pool: PoolItem[], k: number): { index: number; size: number; members: number[] }[] {
   const n = pool.length
   const dims = pool[0].vec.length
 
@@ -115,18 +117,18 @@ function kmeansRepresentatives(pool: PoolItem[], k: number): { index: number; si
   }
 
   // 클러스터별 중심 최근접 멤버 = 대표
-  const reps: { index: number; size: number }[] = []
+  const reps: { index: number; size: number; members: number[] }[] = []
   for (let c = 0; c < k; c++) {
     let bestIdx = -1
     let bestSim = -Infinity
-    let size = 0
+    const members: number[] = []
     for (let i = 0; i < n; i++) {
       if (assign[i] !== c) continue
-      size++
+      members.push(i)
       const sim = dot(pool[i].vec, centroids[c])
       if (sim > bestSim) { bestSim = sim; bestIdx = i }
     }
-    if (bestIdx >= 0) reps.push({ index: bestIdx, size })
+    if (bestIdx >= 0) reps.push({ index: bestIdx, size: members.length, members })
   }
   return reps.sort((a, b) => b.size - a.size)
 }
@@ -194,6 +196,7 @@ export async function selectMemosForAnalysis(
     const reps = kmeansRepresentatives(pool, k)
     const repIds = reps.map((r) => pool[r.index].id)
     const sizeById = new Map(reps.map((r) => [pool[r.index].id, r.size]))
+    const membersById = new Map(reps.map((r) => [pool[r.index].id, r.members.map((i) => pool[i].id)]))
 
     // 4) 대표 메모 본문 조회
     const { data: repRows, error: repErr } = await supabase
@@ -206,7 +209,7 @@ export async function selectMemosForAnalysis(
     const representative: SelectedMemo[] = repRows
       .slice()
       .sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99))
-      .map((r) => ({ ...r, clusterSize: sizeById.get(r.id) }))
+      .map((r) => ({ ...r, clusterSize: sizeById.get(r.id), clusterMemberIds: membersById.get(r.id) }))
 
     return {
       recent,
