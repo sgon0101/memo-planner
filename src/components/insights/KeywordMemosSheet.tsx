@@ -23,7 +23,8 @@ import type { Memo } from '@/types'
  * 예전엔 키워드를 누르면 메모 검색으로 보내 다시 찾았다 — AI가 만든 단어가 본문에 없거나
  * 폴더·칩 필터가 남아 있으면 "관련 메모가 안 뜬다". 이제 분석이 돌려준 근거 메모 id를 바로 보여준다.
  *  - 근거 메모: AI가 근거로 고른 메모 + 같은 주제 클러스터 + 같은 위키를 쓴 메모
- *  - 비슷한 메모: 키워드로 의미 검색 (근거 메모 제외) — 탭을 열 때만 호출
+ *  - 비슷한 메모: 키워드 의미 + 근거 메모 묶음의 결을 함께 본 결과 (근거 메모 제외) — 탭을 열 때만 호출
+ *    (/api/memos/similar-set, 2026-12-06 검증으로 단어 검색만보다 숨긴 위키 메모를 더 잘 찾음)
  */
 
 export interface SheetInterest {
@@ -77,6 +78,8 @@ function SheetBody({ interest, onClose, showClose }: Props & { showClose: boolea
   const [tab, setTab] = useState<Tab>('source')
   const [sourceMemos, setSourceMemos] = useState<Memo[] | null>(null)
   const [similarMemos, setSimilarMemos] = useState<Memo[] | null>(null)
+  /** 비슷한 메모 id → 가장 닮은 근거 메모 id (이유 표시용) */
+  const [nearest, setNearest] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const style = categoryStyle(interest.category)
   const query = interest.keyword
@@ -110,22 +113,29 @@ function SheetBody({ interest, onClose, showClose }: Props & { showClose: boolea
     return () => { alive = false }
   }, [interest.memoIds])
 
-  // 비슷한 메모 — 탭을 처음 열 때만 의미 검색
+  // 비슷한 메모 — 탭을 처음 열 때만 조회
   useEffect(() => {
     if (tab !== 'similar' || similarMemos !== null) return
     let alive = true
-    fetch(`/api/memos/search-semantic?q=${encodeURIComponent(query)}&limit=30`)
+    fetch('/api/memos/similar-set', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keyword: query, ids: interest.memoIds }),
+    })
       .then((r) => (r.ok ? r.json() : { results: [] }))
-      .then((d: { results?: Memo[] }) => {
+      .then((d: { results?: Memo[]; nearest?: Record<string, string> }) => {
         if (!alive) return
         const exclude = new Set(interest.memoIds)
         setSimilarMemos((d.results ?? []).filter((m) => !exclude.has(m.id)))
+        setNearest(d.nearest ?? {})
       })
       .catch(() => { if (alive) setSimilarMemos([]) })
     return () => { alive = false }
   }, [tab, similarMemos, query, interest.memoIds])
 
   const sourceList = interest.memoIds.length === 0 ? [] : sourceMemos
+  // 이유 표시용 근거 메모 제목 (길면 줄임)
+  const sourceTitle = new Map((sourceList ?? []).map((m) => [m.id, m.title.length > 18 ? `${m.title.slice(0, 18)}…` : m.title]))
   const list = tab === 'source' ? sourceList : similarMemos
   // 분석 이후 삭제·잠금된 메모는 빠지므로 불러온 수가 분석 때 수보다 적을 수 있다
   const visibleCount = sourceList?.length ?? interest.count
@@ -221,6 +231,9 @@ function SheetBody({ interest, onClose, showClose }: Props & { showClose: boolea
             )}
             <p className="mt-1.5 text-[11.5px] text-gray-500">
               {format(parseISO(m.updatedAt), 'yyyy년 M월 d일', { locale: ko })}
+              {tab === 'similar' && nearest[m.id] && sourceTitle.get(nearest[m.id]) && (
+                <span className="text-violet-600 dark:text-violet-400"> · ‘{sourceTitle.get(nearest[m.id])}’와 비슷해요</span>
+              )}
             </p>
           </Link>
         ))}
