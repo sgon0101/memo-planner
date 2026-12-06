@@ -9,7 +9,7 @@ import { InsightsSkeleton } from '@/components/ui/Skeleton'
 import { AIChatTab } from '@/components/tabs/lazyTabs'
 
 const GapAnalysis  = dynamic(() => import('@/components/insights/GapAnalysis'),  { loading: () => <InsightsSkeleton />, ssr: false })
-const BubbleChart  = dynamic(() => import('@/components/insights/BubbleChart'),  { loading: () => <InsightsSkeleton />, ssr: false })
+const InterestAnalysis = dynamic(() => import('@/components/insights/InterestAnalysis'), { loading: () => <InsightsSkeleton />, ssr: false })
 const RetroReport  = dynamic(() => import('@/components/insights/RetroReport'),  { loading: () => <InsightsSkeleton />, ssr: false })
 const UserProfile  = dynamic(() => import('@/components/insights/UserProfile'),  { loading: () => <InsightsSkeleton />, ssr: false })
 
@@ -95,7 +95,7 @@ export default function InsightsPage() {
         <Suspense fallback={<InsightsSkeleton />}>
           {tab === 'profile' && <UserProfile />}
           {tab === 'gap'     && <GapAnalysis />}
-          {tab === 'bubble'  && <BubbleChart />}
+          {tab === 'bubble'  && <InterestAnalysis />}
           {tab === 'retro'   && <RetroReport />}
         </Suspense>
       </div>
