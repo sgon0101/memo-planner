@@ -6,7 +6,7 @@ import { gapAnalysisPrompt, interestAnalysisPrompt } from '@/lib/ai/prompts'
 import { extractMemoTexts } from '@/lib/ai/analyzer'
 import { selectMemosForAnalysis, type MemoSelection } from '@/lib/ai/select'
 import { INTEREST_CATEGORIES } from '@/lib/ai/interestCategories'
-import { groundInterests, type PromptSource, type WikiEntry } from '@/lib/ai/interestGrounding'
+import { groundInterests, type PromptSource, type TextEntry, type WikiEntry } from '@/lib/ai/interestGrounding'
 import { buildCanonicalMap, wikiKey } from '@/lib/wiki/normalize'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { checkRateLimit, rateLimitResponse } from '@/lib/security/rateLimit'
@@ -35,8 +35,12 @@ export async function GET(req: NextRequest) {
       .limit(1)
       .single()
 
-    if (cached?.report_json) {
-      return Response.json({ ...(cached.report_json as Record<string, unknown>), cached: true, cachedAt: cached.created_at })
+    // 관심사: 개편 전(v2 아님) 캐시는 cache_only 조회에만 돌려준다(화면이 재분석 안내) —
+    // 분석하기를 누르면 무시하고 새로 분석해야 근거 메모가 생긴다
+    const report = cached?.report_json as Record<string, unknown> | undefined
+    const staleInterest = type === 'interest' && report?.v !== 2 && !cacheOnly
+    if (report && !staleInterest) {
+      return Response.json({ ...report, cached: true, cachedAt: cached!.created_at })
     }
   }
 
@@ -94,7 +98,7 @@ export async function GET(req: NextRequest) {
 
     // 관심사 v2: 근거 메모 id·고정 카테고리·실제 메모 수로 변환 (근거 없는 키워드는 버림)
     if (interestCtx) {
-      const grounded = groundInterests(result.interests, interestCtx.sources, interestCtx.wikiIndex, interestCtx.recentIds)
+      const grounded = groundInterests(result.interests, interestCtx.sources, interestCtx.wikiIndex, interestCtx.recentIds, interestCtx.texts)
       if (grounded.interests.length === 0) {
         return Response.json({ error: '분석 결과에서 근거 메모를 찾지 못했어요. 다시 시도해주세요.' }, { status: 502 })
       }
@@ -171,8 +175,8 @@ function extractJSON(text: string): Record<string, unknown> {
 const VOCAB_LIMIT = 80
 
 /**
- * 관심사 분석 컨텍스트: 프롬프트용 번호 메모, 번호 → 메모 id, 위키 인덱스·어휘.
- * 위키 조회가 실패해도 분석은 진행한다 (어휘·위키 확장만 빠짐).
+ * 관심사 분석 컨텍스트: 프롬프트용 번호 메모, 번호 → 메모 id, 위키 인덱스·어휘, 본문 일치용 텍스트.
+ * 조회가 실패해도 분석은 진행한다 (어휘·위키·본문 일치 확장만 빠짐).
  */
 async function buildInterestContext(
   supabase: SupabaseClient,
@@ -189,24 +193,28 @@ async function buildInterestContext(
   const offset = recent.length
   const representative = selection.representative.map((m, i) => {
     const no = offset + i + 1
-    sources.set(no, { ids: m.clusterMemberIds?.length ? m.clusterMemberIds : [m.id], kind: 'rep', clusterSize: m.clusterSize })
+    sources.set(no, { ids: [m.id], kind: 'rep', clusterSize: m.clusterSize })
     return { no, text: representativeTexts[i] ?? m.title }
   })
   const recentIds = new Set(selection.recent.map((m) => m.id))
 
   const wikiIndex = new Map<string, WikiEntry>()
+  const texts: TextEntry[] = []
   let vocabulary: string[] = []
+  // 위키 인덱스 + 본문 일치용 텍스트 (잠금·삭제 제외). 메모 수천 개 규모까지는 한 번에 받아 메모리에서 검사
   const { data: rows, error } = await supabase
     .from('memos')
-    .select('id, wiki_links')
+    .select('id, title, content_text, wiki_links')
     .eq('user_id', userId)
     .eq('is_deleted', false)
     .eq('is_locked', false)
-    .not('wiki_links', 'is', null)
     .limit(5000)
   if (error) {
-    console.warn('[ai/insights] wiki vocabulary skip:', error.message)
+    console.warn('[ai/insights] wiki/text index skip:', error.message)
   } else {
+    for (const r of rows ?? []) {
+      texts.push({ id: r.id as string, hay: wikiKey(`${r.title ?? ''} ${r.content_text ?? ''}`) })
+    }
     const entries: { label: string; count: number }[] = []
     for (const r of rows ?? []) for (const w of (r.wiki_links as string[] | null) ?? []) entries.push({ label: w, count: 1 })
     const canonical = buildCanonicalMap(entries, wikiKey)
@@ -226,5 +234,5 @@ async function buildInterestContext(
       .map((e) => e.label)
   }
 
-  return { recent, representative, sources, recentIds, wikiIndex, vocabulary }
+  return { recent, representative, sources, recentIds, wikiIndex, texts, vocabulary }
 }

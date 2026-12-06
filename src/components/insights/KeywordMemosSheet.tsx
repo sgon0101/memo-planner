@@ -41,6 +41,9 @@ interface Props {
 
 type Tab = 'source' | 'similar'
 
+/** 근거 메모 id 조회 묶음 크기 (PostgREST GET URL 길이 여유) */
+const ID_CHUNK = 80
+
 export default function KeywordMemosSheet({ interest, onClose }: Props) {
   const isDesktop = useIsDesktop()
   const title = interest.isWiki ? `[[${interest.keyword}]]` : interest.keyword
@@ -79,21 +82,30 @@ function SheetBody({ interest, onClose, showClose }: Props & { showClose: boolea
   const query = interest.keyword
 
   // 근거 메모 — id로 직접 조회 (삭제·잠금 메모는 제외, 최근 수정 순)
+  // id가 수백 개일 수 있어 URL 길이 한도를 피해 ID_CHUNK개씩 나눠 조회
   useEffect(() => {
     let alive = true
     const ids = interest.memoIds
     if (ids.length === 0) return
-    createClient()
+    const supabase = createClient()
+    const chunks: string[][] = []
+    for (let i = 0; i < ids.length; i += ID_CHUNK) chunks.push(ids.slice(i, i + ID_CHUNK))
+    Promise.all(chunks.map((c) => supabase
       .from('memos')
       .select(LIST_COLS)
-      .in('id', ids)
+      .in('id', c)
       .eq('is_deleted', false)
-      .eq('is_locked', false)
-      .order('updated_at', { ascending: false })
-      .then(({ data, error: err }) => {
+      .eq('is_locked', false)))
+      .then((results) => {
         if (!alive) return
-        if (err) { setError('메모를 불러오지 못했어요. 잠시 후 다시 시도해주세요.'); setSourceMemos([]); return }
-        setSourceMemos((data ?? []).map((r) => toMemo(r as Record<string, unknown>)))
+        if (results.some((r) => r.error)) {
+          setError('메모를 불러오지 못했어요. 잠시 후 다시 시도해주세요.')
+          setSourceMemos([])
+          return
+        }
+        const memos = results.flatMap((r) => (r.data ?? []).map((row) => toMemo(row as Record<string, unknown>)))
+        memos.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        setSourceMemos(memos)
       })
     return () => { alive = false }
   }, [interest.memoIds])
@@ -115,6 +127,7 @@ function SheetBody({ interest, onClose, showClose }: Props & { showClose: boolea
 
   const sourceList = interest.memoIds.length === 0 ? [] : sourceMemos
   const list = tab === 'source' ? sourceList : similarMemos
+  // 분석 이후 삭제·잠금된 메모는 빠지므로 불러온 수가 분석 때 수보다 적을 수 있다
   const visibleCount = sourceList?.length ?? interest.count
 
   function openInList() {

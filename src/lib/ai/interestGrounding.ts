@@ -2,9 +2,13 @@
  * 관심사 분석 결과를 실제 메모에 고정(grounding)한다 — 순수 함수 (DB·AI 호출 없음)
  *
  * AI 응답의 sources(프롬프트 메모 번호)를 메모 id로 바꾸고,
- *  - 대표 메모가 근거면 같은 클러스터 메모 전체로 넓힌다
  *  - 키워드가 사용자의 위키와 같은 개념이면 대표 표기로 맞추고, 그 위키를 쓴 메모를 모두 더한다
+ *  - 위키가 아니면 제목·본문에 그 단어가 그대로 들어간 메모를 더한다 (공백 무시)
  *  - 근거 메모가 0개인 키워드는 버린다 (환각 키워드 제거)
+ *
+ * 대표 메모의 클러스터 전체로 넓히지 않는다 — 실측(2026-12-06) 클러스터가 넓어
+ * [[인생]]에 고양이·드라마 메모까지 섞였다. 위키는 사용자가 직접 단 표시라 정확하고,
+ * 본문 일치는 실제로 그 단어를 쓴 메모라 근거로 설명 가능하다.
  * count는 AI 추정치가 아니라 근거 메모 수다.
  */
 
@@ -12,17 +16,25 @@ import { wikiKey } from '@/lib/wiki/normalize'
 import { INTEREST_CATEGORIES, isInterestCategory, type InterestCategory } from './interestCategories'
 
 /** 메모 id를 캐시에 너무 많이 넣지 않도록 키워드당 상한 (count는 전체 수 유지) */
-const MAX_IDS_PER_KEYWORD = 100
+const MAX_IDS_PER_KEYWORD = 300
+/** 본문 일치 검사 최소 길이 (정규화 키 기준) — 한 글자 키워드의 과잉 매칭 방지 */
+const MIN_TEXT_MATCH_LEN = 2
 /** '꾸준' 판정: 이 크기 이상의 클러스터 대표가 근거일 때 */
 const STEADY_CLUSTER_MIN = 3
 /** '최근' 판정: 최근 메모 밖의 근거가 이 수 미만일 때 */
 const RECENT_OUTSIDE_MAX = 3
 
 export interface PromptSource {
-  /** 이 번호가 가리키는 메모 id들 (최근 메모 = 자기 자신, 대표 = 클러스터 전체) */
+  /** 이 번호가 가리키는 메모 id */
   ids: string[]
   kind: 'recent' | 'rep'
   clusterSize?: number
+}
+
+/** 본문 일치 검사용 — hay는 wikiKey(제목 + 본문)와 같은 방식으로 정규화된 문자열 */
+export interface TextEntry {
+  id: string
+  hay: string
 }
 
 export interface WikiEntry {
@@ -67,6 +79,7 @@ export function groundInterests(
   sources: Map<number, PromptSource>,
   wikiIndex: Map<string, WikiEntry>,
   recentIds: Set<string>,
+  texts: TextEntry[] = [],
 ): GroundingResult {
   const list = Array.isArray(raw) ? raw : []
   const byKey = new Map<string, Acc>()
@@ -98,6 +111,8 @@ export function groundInterests(
     if (wiki) {
       keyword = wiki.label
       for (const id of wiki.memoIds) ids.add(id)
+    } else if (key.length >= MIN_TEXT_MATCH_LEN) {
+      for (const t of texts) if (t.hay.includes(key)) ids.add(t.id)
     }
 
     const prev = byKey.get(key)
