@@ -38,19 +38,54 @@ ${planTitles.slice(0, 30).map((t, i) => `${i + 1}. ${t}`).join('\n')}
 }`
 }
 
-export function interestAnalysisPrompt(memoTexts: string[], opts?: AnalysisScopeOpts) {
-  return `사용자의 메모를 분석하여 관심사 키워드를 추출해주세요.
+/** 관심사 분석에 넣는 메모 1개 — no는 AI가 근거로 돌려줄 번호 */
+export interface NumberedMemo {
+  no: number
+  text: string
+}
 
-## 최근 메모 (최신 ${Math.min(memoTexts.length, 20)}개)
-${memoTexts.slice(0, 20).map((t, i) => `${i + 1}. ${t}`).join('\n')}${representativeSection(opts)}
+/**
+ * 관심사 분석 프롬프트 (v2 — 근거 메모 번호 + 고정 카테고리 + 위키 어휘)
+ *
+ * - 메모마다 [번호]를 붙이고 키워드별 sources(번호)를 받는다 → 서버가 메모 id로 바꿔
+ *   키워드를 누르면 근거 메모를 바로 보여줄 수 있다 (검색으로 다시 찾지 않음).
+ * - 카테고리는 고정 목록 안에서만 고른다 (실행마다 이름·색이 바뀌던 문제).
+ * - 사용자가 이미 쓰는 위키 표기를 넘겨 키워드를 그 단어에 맞춘다 (그래프 허브와 연결).
+ */
+export function interestAnalysisPrompt(
+  recent: NumberedMemo[],
+  representative: NumberedMemo[],
+  vocabulary: string[],
+  categories: readonly string[],
+  opts?: { totalMemos?: number },
+) {
+  const repSection = representative.length > 0
+    ? `\n\n## 전체 이력 대표 메모 (주제 클러스터별 대표 ${representative.length}개${opts?.totalMemos ? ` — 전체 ${opts.totalMemos}개 메모의 주제 분포를 요약한 표본` : ''})
+${representative.map((m) => `[${m.no}] ${m.text}`).join('\n')}
+※ "(유사 메모 N개 대표)"는 해당 주제로 묶인 메모 수입니다. N이 클수록 오래 반복해 다룬 주제입니다.`
+    : ''
+  const vocabSection = vocabulary.length > 0
+    ? `\n\n## 사용자가 이미 쓰는 위키 단어 (같은 개념이면 이 표기를 그대로 쓰세요)
+${vocabulary.join(', ')}`
+    : ''
 
-count는 표본 내 등장 빈도의 추정치입니다. 이력 대표 메모의 "(유사 메모 N개 대표)" N을 빈도 가중치로 활용하세요.
+  return `사용자의 메모를 분석해 관심사 키워드를 뽑아주세요.
+
+## 최근 메모 (최신 ${recent.length}개)
+${recent.map((m) => `[${m.no}] ${m.text}`).join('\n')}${repSection}${vocabSection}
+
+## 규칙
+1. keyword는 메모에 실제로 나온 표현이나 위 위키 단어를 쓰세요. 메모에 없는 포괄적인 상위 개념(예: "자기계발", "성장")을 지어내지 마세요.
+2. sources에는 그 키워드의 근거가 된 메모 번호를 모두 넣으세요(최소 1개). 근거 메모가 없는 키워드는 빼세요.
+3. category는 반드시 다음 중 하나만: ${categories.join(', ')}
+4. 같은 개념을 다르게 쓴 키워드는 하나로 합치세요(예: "행동 경제학"과 "행동경제학").
+5. 키워드는 15~30개.
+
 다음 형식으로 JSON만 반환하세요 (다른 텍스트 없이):
 {
   "interests": [
-    { "keyword": "키워드", "count": 출현빈도, "category": "카테고리명" }
-  ],
-  "topCategory": "가장 많이 등장하는 카테고리"
+    { "keyword": "키워드", "category": "카테고리", "sources": [1, 4, 23] }
+  ]
 }`
 }
 

@@ -504,6 +504,7 @@ export default function MemoList() {
     isSearching,
     isFetching: searchFetching,
     isSemanticResult,
+    ftsCount,
   } = useMemoSearch({
     // 태그/위키 토큰은 서버 본문 검색에서 제외 — 아래에서 정규화 키 필터로 처리
     query: parsedSearch.text,
@@ -548,12 +549,12 @@ export default function MemoList() {
       const merged: typeof memos = []
       // server 결과가 아직 안 왔으면 client 즉시 (즉각성 유지)
       // 도착하면 server 우선, client는 누락분 보완
-      const primary = searchResults ? serverList : clientList
+      // 의미 검색 보충분(ftsCount 이후)은 단어 일치(server+client) 뒤로 — 정확한 결과가 먼저
+      const exactServer = searchResults && ftsCount !== undefined ? serverList.slice(0, ftsCount) : serverList
+      const semanticTail = searchResults && ftsCount !== undefined ? serverList.slice(ftsCount) : []
+      const primary = searchResults ? exactServer : clientList
       const secondary = searchResults ? clientList : []
-      for (const m of primary) {
-        if (!seen.has(m.id)) { seen.add(m.id); merged.push(m) }
-      }
-      for (const m of secondary) {
+      for (const m of [...primary, ...secondary, ...semanticTail]) {
         if (!seen.has(m.id)) { seen.add(m.id); merged.push(m) }
       }
       list = merged
@@ -597,7 +598,7 @@ export default function MemoList() {
     const pinned = list.filter((m) => m.isPinned)
     const rest = list.filter((m) => !m.isPinned)
     return { pinned, rest, all: list }
-  }, [memos, searchResults, clientFiltered, isSearching, hasSearchTokens, parsedSearch, knownTagKeys, knownWikiKeys, sort, titleDir, isTrash, activeTag, activeWiki])
+  }, [memos, searchResults, ftsCount, clientFiltered, isSearching, hasSearchTokens, parsedSearch, knownTagKeys, knownWikiKeys, sort, titleDir, isTrash, activeTag, activeWiki])
 
   // 타임라인 전용 필터 적용
   const timelineFiltered = useMemo(() => {
@@ -1253,6 +1254,14 @@ export default function MemoList() {
           <Sparkles size={11} className="text-violet-500 flex-shrink-0" />
           <span className="text-[11px] text-violet-600 dark:text-violet-400">
             단어가 일치하는 메모가 없어 <strong>의미가 비슷한 메모</strong>를 찾았어요
+          </span>
+        </div>
+      )}
+      {isSearching && !isSemanticResult && ftsCount !== undefined && (
+        <div className="flex items-center gap-1.5 px-4 py-1.5 border-b border-violet-100 dark:border-violet-900/40 bg-violet-50/60 dark:bg-violet-950/20">
+          <Sparkles size={11} className="text-violet-500 flex-shrink-0" />
+          <span className="text-[11px] text-violet-600 dark:text-violet-400">
+            일치하는 메모가 적어 <strong>의미가 비슷한 메모</strong>도 함께 보여드려요
           </span>
         </div>
       )}
