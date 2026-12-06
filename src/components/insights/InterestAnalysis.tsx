@@ -8,6 +8,7 @@ import { ChevronDown, ChevronRight, Layers, Loader2, RefreshCw } from 'lucide-re
 import { cn } from '@/lib/utils'
 import { categoryStyle } from '@/lib/ai/interestCategories'
 import { prepareMemoSearch, memoSearchHref } from '@/lib/memos/openMemoSearch'
+import { readUrlParam, replaceUrlParams } from '@/lib/ui/urlParams'
 import KeywordMemosSheet, { type SheetInterest } from './KeywordMemosSheet'
 
 /**
@@ -54,7 +55,13 @@ export default function InterestAnalysis() {
   /** 펼친 카테고리 — null이면 기본값(첫 카테고리만 펼침) */
   const [openCats, setOpenCats] = useState<Set<string> | null>(null)
   const [showChanges, setShowChanges] = useState(false)
-  const [selected, setSelected] = useState<Interest | null>(null)
+  const [selected, setSelectedState] = useState<Interest | null>(null)
+
+  /** 시트 열림 상태를 주소(?kw=)에 남긴다 — 근거 메모로 들어갔다 뒤로 오면 시트를 다시 연다 */
+  const setSelected = useCallback((it: Interest | null) => {
+    setSelectedState(it)
+    replaceUrlParams({ kw: it ? it.keyword : null })
+  }, [])
 
   const load = useCallback(async (mode: 'cache_only' | 'generate' | 'force' = 'generate') => {
     setLoading(true)
@@ -81,6 +88,13 @@ export default function InterestAnalysis() {
       setOpenCats(null)
       setShowChanges(false)
       setResult(data)
+      // 뒤로가기로 돌아온 경우: 보던 키워드 시트 복원 (첫 캐시 로드 때만)
+      if (mode === 'cache_only') {
+        const kw = readUrlParam('kw')
+        const hit = kw ? (data as InterestResult).interests.find((i) => i.keyword === kw) : undefined
+        if (hit) setSelectedState(hit)
+        else if (kw) replaceUrlParams({ kw: null })
+      }
     } catch {
       setError('네트워크 오류가 발생했어요. 연결 상태를 확인하고 다시 시도해주세요.')
     } finally {

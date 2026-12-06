@@ -542,6 +542,8 @@ export default function MemoList() {
     // server는 토큰 매칭(공백 단위)이라 "일론 머스크" 메모는 "일론"으로 잡지만 "일론머스크"는 못 잡음
     // → client substring으로 보완. 다른 폴더 메모는 server가 처리.
     let list: typeof memos
+    // 의미 검색으로만 찾은 메모 — 정렬 뒤에도 단어 일치 메모 아래에 둔다
+    let semanticOnly: Set<string> | null = null
     if (isSearching) {
       const serverList = searchResults ?? []
       const clientList = clientFiltered ?? []
@@ -554,8 +556,12 @@ export default function MemoList() {
       const semanticTail = searchResults && ftsCount !== undefined ? serverList.slice(ftsCount) : []
       const primary = searchResults ? exactServer : clientList
       const secondary = searchResults ? clientList : []
-      for (const m of [...primary, ...secondary, ...semanticTail]) {
+      for (const m of [...primary, ...secondary]) {
         if (!seen.has(m.id)) { seen.add(m.id); merged.push(m) }
+      }
+      if (semanticTail.length > 0) semanticOnly = new Set()
+      for (const m of semanticTail) {
+        if (!seen.has(m.id)) { seen.add(m.id); merged.push(m); semanticOnly?.add(m.id) }
       }
       list = merged
     } else {
@@ -593,6 +599,13 @@ export default function MemoList() {
         }
         return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
       })
+    }
+
+    // 단어 일치 결과가 적어 의미 검색을 덧붙인 경우: 정렬(최신순 등)은 각 묶음 안에서만 —
+    // 정확히 일치한 메모가 의미가 비슷한 메모에 밀려 아래로 내려가지 않게
+    if (semanticOnly && semanticOnly.size > 0) {
+      const only = semanticOnly
+      list = [...list.filter((m) => !only.has(m.id)), ...list.filter((m) => only.has(m.id))]
     }
 
     const pinned = list.filter((m) => m.isPinned)
